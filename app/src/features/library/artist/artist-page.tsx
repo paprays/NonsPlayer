@@ -188,7 +188,7 @@ export default function ArtistPage({
                   {formatReleaseDate(album.publishedAt)}
                 </span>
                 <span className="mt-1 block text-xs text-muted-foreground">
-                  专辑 · {album.trackCount} 首
+                  专辑{album.trackCount > 0 && ` · ${album.trackCount} 首`}
                 </span>
               </span>
             </button>
