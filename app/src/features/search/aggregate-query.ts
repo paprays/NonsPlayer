@@ -101,9 +101,16 @@ export class AggregateQuery<T> {
       progress.capped = progress.count >= this.limit && batch.nextCursor !== null
       progress.more = batch.nextCursor !== null && !progress.capped
     } catch (cause) {
+      if (this.active && generation === this.generation) {
+        // A source without this search kind (e.g. Bilibili albums) is not a failure; retrying cannot help.
+        if ((cause as { code?: unknown } | null)?.code === 'unsupported') {
+          progress.unavailable = '不支持此类型'
+          progress.more = false
+          return
+        }
+        progress.error = this.describeError(cause)
+      }
       reportCaughtError('app/src/features/search/aggregate-query.ts', cause)
-
-      if (this.active && generation === this.generation) progress.error = this.describeError(cause)
     } finally {
       if (this.active && generation === this.generation) {
         progress.busy = false
