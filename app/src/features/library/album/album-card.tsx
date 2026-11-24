@@ -52,7 +52,9 @@ export function AlbumCard({
         {item.name}
       </button>
       <div className="library-cover-subtitle">
-        {item.trackCount} 首 · {formatReleaseDate(item.publishedAt)}
+        {/* Some sources (QQ Music search) report 0 for unknown; an album is never empty. */}
+        {item.trackCount > 0 && `${item.trackCount} 首 · `}
+        {formatReleaseDate(item.publishedAt)}
       </div>
       {sourceName && <p className="library-cover-subtitle">{sourceName}</p>}
     </CollectionContextMenu>

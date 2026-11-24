@@ -109,6 +109,9 @@ test('album cards show current metadata dates without per-card detail requests',
     assert.match(document.body.textContent, /发行日期未知/)
     await render({ ...album, publishedAt: 1648137600000 })
     assert.match(document.body.textContent, /29 首 · 2022-03-25/)
+    await render({ ...album, trackCount: 0, publishedAt: 1648137600000 })
+    assert.doesNotMatch(document.body.textContent, /0 首/)
+    assert.match(document.body.textContent, /2022-03-25/)
     assert.equal(requests.length, 0, 'album cards use their current metadata')
   } finally {
     await act(async () => root.unmount())
