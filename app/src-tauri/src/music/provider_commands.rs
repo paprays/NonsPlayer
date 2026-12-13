@@ -47,6 +47,25 @@ pub(crate) async fn resource_provider_set_enabled(
     });
     Ok(())
 }
+#[tauri::command]
+pub(crate) async fn resource_provider_set_order(
+    order: Vec<SourceId>,
+    settings: State<'_, std::sync::Arc<super::settings::AdapterSettings>>,
+    app: tauri::AppHandle,
+) -> AppResult<()> {
+    let settings = settings.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || settings.set_resource_order(order))
+        .await
+        .inspect_err(|error| {
+            crate::infrastructure::diagnostics::warn("music.resource_order_task_join", error);
+        })
+        .map_err(|_| "音源设置任务失败")??;
+    use tauri::Emitter;
+    let _ = (app.emit("adapters-changed", ())).inspect_err(|error| {
+        crate::infrastructure::diagnostics::warn("app.emit", error);
+    });
+    Ok(())
+}
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SearchPage {

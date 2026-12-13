@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- 设置 → 音乐适配器中可用上下箭头调整音源优先级；自动回退按此顺序尝试，未排序的音源仍按 ID 排在后面。
+
 ## [1.12.5] - 2026-11-24
 
 ![NonsPlayer v1.12.5 播放恢复与升级兼容修复头图](https://raw.githubusercontent.com/Miaoyww/Nons/v1.12.5/docs/release-assets/header.png)

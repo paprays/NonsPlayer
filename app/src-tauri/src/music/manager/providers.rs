@@ -151,13 +151,42 @@ impl AdapterManager {
             }
             candidates.push(Self::catalog_audio(entry));
         }
-        candidates.sort_by(|left, right| {
-            left.adapter
-                .descriptor()
-                .id
-                .cmp(&right.adapter.descriptor().id)
-        });
+        let rank = self.provider_rank()?;
+        candidates.sort_by_cached_key(|entry| rank(&entry.adapter.descriptor().id));
         Ok(candidates)
+    }
+
+    /// Sort key: position in the user priority list, then provider ID for unlisted entries.
+    fn provider_rank(&self) -> MusicResult<impl Fn(&SourceId) -> (usize, SourceId)> {
+        let order = self
+            .provider_order
+            .lock()
+            .map_err(|_| ErrorCode::Internal)?
+            .clone();
+        Ok(move |id: &SourceId| {
+            (
+                order
+                    .iter()
+                    .position(|item| item == id)
+                    .unwrap_or(usize::MAX),
+                id.clone(),
+            )
+        })
+    }
+
+    /// Replace the fallback priority. Duplicates keep their first position.
+    pub fn set_resource_provider_order(&self, order: Vec<SourceId>) -> MusicResult<()> {
+        let mut unique = Vec::with_capacity(order.len());
+        for id in order {
+            if !unique.contains(&id) {
+                unique.push(id);
+            }
+        }
+        *self
+            .provider_order
+            .lock()
+            .map_err(|_| ErrorCode::Internal)? = unique;
+        Ok(())
     }
 
     pub fn supports_audio_provider(&self, id: &str, platform: &SourceId) -> MusicResult<bool> {
@@ -294,6 +323,8 @@ impl AdapterManager {
                 statuses.push(status.clone());
             }
         }
+        let rank = self.provider_rank()?;
+        statuses.sort_by_cached_key(|status| rank(&status.descriptor.id));
         Ok(statuses)
     }
     pub fn set_resource_provider_enabled(&self, id: &SourceId, enabled: bool) -> MusicResult<()> {

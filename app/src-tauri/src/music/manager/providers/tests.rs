@@ -650,3 +650,50 @@ async fn resolver_logs_actual_request_provider_metadata_and_access_failure_stage
             && !line.contains("account=")));
     }
 }
+
+fn named_audio(name: &str) -> Arc<Audio> {
+    Arc::new(Audio {
+        descriptor: ResourceProviderDescriptor {
+            id: id(name),
+            display_name: name.into(),
+            description: None,
+            contract_version: 2,
+            platforms: [id("catalog")].into(),
+            search_platforms: Default::default(),
+        },
+        calls: AtomicU64::new(0),
+        busy_for: AtomicU64::new(0),
+        blocked: false,
+        wrong_platform: false,
+        preview: false,
+    })
+}
+#[test]
+fn provider_order_overrides_id_order_and_keeps_unlisted_after() {
+    let manager = AdapterManager::default();
+    for name in ["alpha", "beta", "gamma"] {
+        manager
+            .register_resource_provider(named_audio(name))
+            .unwrap();
+    }
+    let ids = |manager: &AdapterManager| {
+        manager
+            .audio_candidates(&id("catalog"))
+            .unwrap()
+            .iter()
+            .map(|e| e.adapter.descriptor().id.as_str().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&manager), ["alpha", "beta", "gamma"]);
+    manager
+        .set_resource_provider_order(vec![id("gamma"), id("missing"), id("gamma"), id("beta")])
+        .unwrap();
+    assert_eq!(ids(&manager), ["gamma", "beta", "alpha"]);
+    let listed: Vec<_> = manager
+        .resource_provider_statuses()
+        .unwrap()
+        .into_iter()
+        .map(|s| s.descriptor.id.as_str().to_owned())
+        .collect();
+    assert_eq!(listed, ["gamma", "beta", "alpha"]);
+}
