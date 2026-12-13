@@ -263,7 +263,8 @@ impl ResourceComponent {
         services: Arc<host::Services>,
     ) -> MusicResult<Self> {
         descriptor.validate()?;
-        if services.permissions.credentials || services.permissions.state {
+        // Fork: state is allowed for providers (see adapter_install); credentials never are.
+        if services.permissions.credentials {
             return Err(ErrorCode::PermissionDenied.into());
         }
         let runtime = ExternalAdapter::load_inner(
