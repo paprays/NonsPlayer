@@ -4,6 +4,9 @@
 
 ## [Unreleased]
 
+- 设置 → 音乐适配器中可用上下箭头调整音源优先级；自动回退按此顺序尝试，未排序的音源仍按 ID 排在后面。
+- 支持音源适配器声明 `automaticMatch`：直接解析失败时，核对歌名、歌手和时长后自动搜索备用歌曲，保留队列身份并展示实际音频来源。旧适配器默认关闭此能力。
+
 ## [1.12.5] - 2026-11-24
 
 ![NonsPlayer v1.12.5 播放恢复与升级兼容修复头图](https://raw.githubusercontent.com/Miaoyww/Nons/v1.12.5/docs/release-assets/header.png)

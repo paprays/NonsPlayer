@@ -6,7 +6,7 @@ import { isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { open } from '@tauri-apps/plugin-dialog'
-import { Blocks, RotateCw, Trash2, UserRound } from 'lucide-react'
+import { ArrowDown, ArrowUp, Blocks, RotateCw, Trash2, UserRound } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -296,6 +296,30 @@ export function AdaptersPage() {
     }
   }
 
+  // Backend lists providers in priority order; moving one rewrites the whole list.
+  const move = async (id: string, delta: number) => {
+    if (running.current || storeRunning.current) return
+    const order = providers.map((p) => p.descriptor.id)
+    const from = order.indexOf(id)
+    const to = from + delta
+    if (from < 0 || to < 0 || to >= order.length) return
+    order.splice(to, 0, ...order.splice(from, 1))
+    running.current = true
+    setBusy(true)
+    setError(undefined)
+    try {
+      await nativeCall('resource_provider_set_order', { order })
+      invalidateNativeCache()
+      if (mounted.current) await refresh()
+    } catch (cause) {
+      reportCaughtError('app/src/features/settings/pages/adapters.tsx', cause)
+      if (mounted.current) setError(errorText(cause))
+    } finally {
+      running.current = false
+      if (mounted.current) setBusy(false)
+    }
+  }
+
   const choosePackage = async (directory: boolean) => {
     if (running.current || storeRunning.current) return
     running.current = true
@@ -515,6 +539,9 @@ export function AdaptersPage() {
             const account = !row.provider
               ? accounts.adapters.find((item) => item.descriptor.source === row.id)
               : undefined
+            const providerIndex = row.provider
+              ? providers.findIndex((p) => p.descriptor.id === row.id)
+              : -1
             return (
               <div key={row.key} className="min-w-0 p-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -533,6 +560,7 @@ export function AdaptersPage() {
                     </div>
                     <p className="mt-1 break-words text-xs text-muted-foreground">
                       {row.id}
+                      {row.provider && providerIndex >= 0 ? ` · 优先级 ${providerIndex + 1}` : ''}
                       {account?.current ? ` · ${account.current.displayName}` : ''}
                       {row.platforms.length
                         ? ` · 支持平台：${row.platforms
@@ -573,6 +601,30 @@ export function AdaptersPage() {
                       >
                         <RotateCw aria-hidden="true" />
                       </Button>
+                    )}
+                    {row.provider && providers.length > 1 && (
+                      <>
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={`提高${row.name}优先级`}
+                          title="提高优先级"
+                          disabled={busy || loading || providerIndex <= 0}
+                          onClick={() => void move(row.id, -1)}
+                        >
+                          <ArrowUp aria-hidden="true" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={`降低${row.name}优先级`}
+                          title="降低优先级"
+                          disabled={busy || loading || providerIndex >= providers.length - 1}
+                          onClick={() => void move(row.id, 1)}
+                        >
+                          <ArrowDown aria-hidden="true" />
+                        </Button>
+                      </>
                     )}
                     {installed && (
                       <Button

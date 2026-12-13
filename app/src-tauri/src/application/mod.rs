@@ -1180,6 +1180,7 @@ pub fn run() {
             updates::update_open_download,
             crate::music::provider_commands::resource_provider_list,
             crate::music::provider_commands::resource_provider_set_enabled,
+            crate::music::provider_commands::resource_provider_set_order,
             crate::music::provider_commands::resource_search,
             crate::music::provider_commands::player_select_source,
             crate::music::provider_commands::player_set_playback_mode,

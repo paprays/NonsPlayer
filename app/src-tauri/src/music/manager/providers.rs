@@ -3,6 +3,7 @@ use super::*;
 use crate::music::provider::*;
 use serde::Serialize;
 mod diagnostics;
+mod matching;
 #[cfg(test)]
 mod tests;
 
@@ -117,6 +118,7 @@ impl AdapterManager {
                         .chain(std::iter::once(descriptor.source.clone()))
                         .collect(),
                     search_platforms: Default::default(),
+                    automatic_match: false,
                 },
             }),
             generation: entry.generation.clone(),
@@ -151,13 +153,42 @@ impl AdapterManager {
             }
             candidates.push(Self::catalog_audio(entry));
         }
-        candidates.sort_by(|left, right| {
-            left.adapter
-                .descriptor()
-                .id
-                .cmp(&right.adapter.descriptor().id)
-        });
+        let rank = self.provider_rank()?;
+        candidates.sort_by_cached_key(|entry| rank(&entry.adapter.descriptor().id));
         Ok(candidates)
+    }
+
+    /// Sort key: position in the user priority list, then provider ID for unlisted entries.
+    fn provider_rank(&self) -> MusicResult<impl Fn(&SourceId) -> (usize, SourceId)> {
+        let order = self
+            .provider_order
+            .lock()
+            .map_err(|_| ErrorCode::Internal)?
+            .clone();
+        Ok(move |id: &SourceId| {
+            (
+                order
+                    .iter()
+                    .position(|item| item == id)
+                    .unwrap_or(usize::MAX),
+                id.clone(),
+            )
+        })
+    }
+
+    /// Replace the fallback priority. Duplicates keep their first position.
+    pub fn set_resource_provider_order(&self, order: Vec<SourceId>) -> MusicResult<()> {
+        let mut unique = Vec::with_capacity(order.len());
+        for id in order {
+            if !unique.contains(&id) {
+                unique.push(id);
+            }
+        }
+        *self
+            .provider_order
+            .lock()
+            .map_err(|_| ErrorCode::Internal)? = unique;
+        Ok(())
     }
 
     pub fn supports_audio_provider(&self, id: &str, platform: &SourceId) -> MusicResult<bool> {
@@ -294,6 +325,8 @@ impl AdapterManager {
                 statuses.push(status.clone());
             }
         }
+        let rank = self.provider_rank()?;
+        statuses.sort_by_cached_key(|status| rank(&status.descriptor.id));
         Ok(statuses)
     }
     pub fn set_resource_provider_enabled(&self, id: &SourceId, enabled: bool) -> MusicResult<()> {
@@ -527,7 +560,7 @@ impl AdapterManager {
                         .map(|(e, _)| e.adapter.descriptor().display_name.clone())
                 })
                 .unwrap_or_default();
-            let source = PlaybackSource {
+            let mut source = PlaybackSource {
                 provider: id.clone().unwrap_or_else(|| "official".into()),
                 display_name,
                 platform: platform.clone(),
@@ -573,7 +606,15 @@ impl AdapterManager {
                 }
             }
             match result {
-                Ok(ticket) => {
+                Ok((ticket, track)) => {
+                    if track.reference != source.track {
+                        source.platform = track.reference.source.clone();
+                        source.track = track.reference;
+                        source.title = track.title;
+                        source.artist = track.artist;
+                        source.changed = true;
+                        notify(source.clone());
+                    }
                     return Ok((ticket, source));
                 }
                 Err(error)
@@ -594,7 +635,7 @@ impl AdapterManager {
         generation: u64,
         request_id: u64,
         attempt: usize,
-    ) -> MusicResult<Arc<ResourceTicket>> {
+    ) -> MusicResult<(Arc<ResourceTicket>, MusicTrack)> {
         let diagnostic = diagnostics::Attempt::new(
             request_id,
             attempt,
@@ -604,7 +645,11 @@ impl AdapterManager {
         let context = RequestContext {
             session: entry.session(),
             adapter_generation: entry.generation.load(Ordering::Acquire),
-            deadline: None,
+            deadline: entry
+                .adapter
+                .descriptor()
+                .automatic_match
+                .then(|| Instant::now() + Duration::from_secs(12)),
             cancellation: Default::default(),
         };
         let result = self
@@ -614,7 +659,7 @@ impl AdapterManager {
                 origin.as_ref(),
                 retry::rate_limited(|| {
                     diagnostic.start_try();
-                    self.resolve_provider_inner(
+                    self.resolve_provider_attempt(
                         entry.clone(),
                         context.clone(),
                         request,

@@ -33,6 +33,9 @@ pub struct ResourceProviderDescriptor {
     /// Only these platforms participate in search; results retain their platform IDs.
     #[serde(default)]
     pub search_platforms: BTreeSet<SourceId>,
+    /// Opt in to strict catalog matching after direct resolution fails.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic_match: bool,
 }
 impl ResourceProviderDescriptor {
     pub fn validate(&self) -> MusicResult<()> {
@@ -50,6 +53,7 @@ impl ResourceProviderDescriptor {
             || self.platforms.len() > 16
             || self.platforms.iter().any(|s| s.as_str() == "local")
             || !self.search_platforms.is_subset(&self.platforms)
+            || (self.automatic_match && self.search_platforms.is_empty())
         {
             return Err(ErrorCode::InvalidData.into());
         }
@@ -127,6 +131,14 @@ mod tests {
         descriptor.search_platforms.clear();
         assert!(descriptor.validate().is_ok());
         assert!(descriptor.description.is_none());
+        assert!(!descriptor.automatic_match);
+        descriptor.automatic_match = true;
+        assert!(descriptor.validate().is_err());
+        descriptor
+            .search_platforms
+            .insert(SourceId::try_from("netease".to_owned()).unwrap());
+        assert!(descriptor.validate().is_ok());
+        descriptor.automatic_match = false;
         descriptor.description = Some("提供备用音源".into());
         assert!(descriptor.validate().is_ok());
         for text in ["".to_owned(), "  ".to_owned(), "文".repeat(1025)] {

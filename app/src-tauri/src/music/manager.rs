@@ -70,6 +70,8 @@ impl Entry {
 pub struct AdapterManager {
     providers: Mutex<BTreeMap<SourceId, Arc<providers::ProviderEntry>>>,
     provider_loading: Mutex<BTreeMap<SourceId, ResourceProviderStatus>>,
+    /// User priority for fallback resolution; unlisted providers follow in ID order.
+    provider_order: Mutex<Vec<SourceId>>,
     entries: Mutex<BTreeMap<SourceId, Arc<Entry>>>,
     loading: Mutex<BTreeMap<SourceId, AdapterStatus>>,
     resources: Mutex<BTreeMap<String, Weak<ResourceTicket>>>,

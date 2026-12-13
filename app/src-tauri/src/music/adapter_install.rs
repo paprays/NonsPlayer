@@ -740,8 +740,9 @@ fn read_package(directory: &Path) -> AppResult<PackageWithPath> {
         (Some(d), None) => d.validate().map_err(|e| e.to_string())?,
         (None, Some(d)) => {
             d.validate().map_err(|e| e.to_string())?;
-            if package.permissions.credentials || package.permissions.state {
-                return Err("音源适配器不能申请账号或状态权限".into());
+            // Fork: providers may keep their own state (e.g. cached LX scripts); never account credentials.
+            if package.permissions.credentials {
+                return Err("音源适配器不能申请账号权限".into());
             }
         }
         _ => return Err("适配器必须声明一种描述".into()),
@@ -1028,6 +1029,37 @@ mod tests {
             permission_changes(&old, &new),
             vec!["账号凭据", "专属状态", "系统能力"]
         );
+    }
+
+    #[test]
+    fn resource_provider_may_request_state_but_not_credentials() {
+        let root = tempfile::tempdir().unwrap();
+        let manifest = |state: bool, credentials: bool| {
+            serde_json::json!({
+                "version": "1.0.0",
+                "resourceProvider": {
+                    "id": "state-test",
+                    "displayName": "State",
+                    "contractVersion": 2,
+                    "platforms": ["netease"],
+                    "searchPlatforms": []
+                },
+                "permissions": { "system": false, "state": state, "credentials": credentials }
+            })
+        };
+        fs::write(root.path().join("adapter.component.wasm"), b"\0asm").unwrap();
+        fs::write(
+            root.path().join("manifest.json"),
+            manifest(true, false).to_string(),
+        )
+        .unwrap();
+        assert!(read_package(root.path()).is_ok());
+        fs::write(
+            root.path().join("manifest.json"),
+            manifest(false, true).to_string(),
+        )
+        .unwrap();
+        assert!(read_package(root.path()).is_err());
     }
 
     #[test]

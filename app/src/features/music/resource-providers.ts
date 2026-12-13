@@ -13,6 +13,7 @@ export interface ResourceProviderStatus {
     description?: string
     platforms: string[]
     searchPlatforms: string[]
+    automaticMatch?: boolean
     contractVersion: number
   }
   enabled: boolean

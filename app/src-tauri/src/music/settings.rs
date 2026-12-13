@@ -6,6 +6,8 @@ use super::{
 use crate::{model::AppResult, storage::Store};
 use std::sync::{Arc, Mutex};
 
+const RESOURCE_ORDER_KEY: &str = "resourceProviderOrderV1";
+
 pub struct AdapterSettings {
     store: Arc<Store>,
     adapters: Arc<AdapterManager>,
@@ -37,12 +39,39 @@ impl AdapterSettings {
             .set_resource_provider_enabled(&id, enabled)
             .map_err(|e| e.to_string())
     }
+    /// Persist and apply the fallback priority of resource providers.
+    pub(crate) fn set_resource_order(&self, order: Vec<SourceId>) -> AppResult<()> {
+        let _guard = self
+            .mutation
+            .lock()
+            .inspect_err(|error| {
+                crate::infrastructure::diagnostics::warn("adapter.resource_order_lock", error);
+            })
+            .map_err(|_| "适配器设置锁不可用")?;
+        let value = serde_json::to_string(&order).map_err(|e| e.to_string())?;
+        self.store.set_setting(RESOURCE_ORDER_KEY, &value)?;
+        self.adapters
+            .set_resource_provider_order(order)
+            .map_err(|e| e.to_string())
+    }
     pub fn new(store: Arc<Store>, adapters: Arc<AdapterManager>) -> AppResult<Self> {
         let settings = Self {
             store,
             adapters,
             mutation: Mutex::new(()),
         };
+        // The order only names IDs, so it applies before providers finish loading.
+        if let Some(value) = settings.store.setting(RESOURCE_ORDER_KEY)? {
+            match serde_json::from_str::<Vec<SourceId>>(&value) {
+                Ok(order) => settings
+                    .adapters
+                    .set_resource_provider_order(order)
+                    .map_err(|e| e.to_string())?,
+                Err(error) => {
+                    crate::infrastructure::diagnostics::warn("adapter.resource_order_parse", error)
+                }
+            }
+        }
         for status in settings.list()? {
             if settings
                 .store

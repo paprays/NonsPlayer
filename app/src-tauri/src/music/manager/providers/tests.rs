@@ -3,7 +3,7 @@ use super::*;
 fn id(value: &str) -> SourceId {
     SourceId::try_from(value.to_owned()).unwrap()
 }
-fn request() -> ResourceRequest {
+pub(super) fn request() -> ResourceRequest {
     ResourceRequest {
         track: MusicTrack {
             reference: EntityRef {
@@ -98,6 +98,7 @@ fn audio(blocked: bool, wrong_platform: bool, preview: bool) -> Arc<Audio> {
             contract_version: 2,
             platforms: [id("catalog")].into(),
             search_platforms: [id("catalog")].into(),
+            automatic_match: false,
         },
         calls: AtomicU64::new(0),
         busy_for: AtomicU64::new(0),
@@ -649,4 +650,217 @@ async fn resolver_logs_actual_request_provider_metadata_and_access_failure_stage
             && !line.contains("https://")
             && !line.contains("account=")));
     }
+}
+
+struct MatchingAudio {
+    inner: Arc<Audio>,
+    candidates: Vec<MusicTrack>,
+    searches: AtomicU64,
+    resolved: Mutex<Vec<EntityRef>>,
+}
+
+impl ResourceProvider for MatchingAudio {
+    fn descriptor(&self) -> &ResourceProviderDescriptor {
+        &self.inner.descriptor
+    }
+    fn search<'a>(
+        &'a self,
+        _: &'a ResourceSearchRequest,
+        _: &'a RequestContext,
+    ) -> AdapterFuture<'a, Page<MusicTrack>> {
+        Box::pin(async move {
+            self.searches.fetch_add(1, Ordering::AcqRel);
+            Ok(Page {
+                items: self.candidates.clone(),
+                next_cursor: None,
+            })
+        })
+    }
+    fn resolve<'a>(
+        &'a self,
+        request: &'a ResourceRequest,
+        context: &'a RequestContext,
+    ) -> AdapterFuture<'a, PlaybackResource> {
+        Box::pin(async move {
+            self.resolved
+                .lock()
+                .unwrap()
+                .push(request.track.reference.clone());
+            if request.track.reference.source == id("catalog") {
+                return Err(ErrorCode::Unsupported.into());
+            }
+            self.inner.resolve(request, context).await
+        })
+    }
+}
+
+fn matching_audio(automatic: bool) -> MatchingAudio {
+    let mut inner = audio(false, false, false);
+    let descriptor = &mut Arc::get_mut(&mut inner).unwrap().descriptor;
+    descriptor.automatic_match = automatic;
+    descriptor.platforms.insert(id("kuwo"));
+    descriptor.search_platforms = [id("kuwo")].into();
+    let mut track = request().track;
+    track.reference.source = id("kuwo");
+    track.reference.id = "verified".to_owned().try_into().unwrap();
+    track.unavailable_reason = None;
+    let mut cover = track.clone();
+    cover.artist = "Cover singer".into();
+    cover.reference.id = "cover".to_owned().try_into().unwrap();
+    let mut live = track.clone();
+    live.title = "Song (Live)".into();
+    live.reference.id = "live".to_owned().try_into().unwrap();
+    MatchingAudio {
+        inner,
+        candidates: vec![cover, live, track],
+        searches: AtomicU64::new(0),
+        resolved: Mutex::new(vec![]),
+    }
+}
+
+#[tokio::test]
+async fn automatic_match_reports_real_track_and_keeps_original_queue_identity() {
+    let manager = AdapterManager::default();
+    let provider = Arc::new(matching_audio(true));
+    manager
+        .register_resource_provider(provider.clone())
+        .unwrap();
+    let request = request();
+    let original = request.track.reference.clone();
+    let notifications = Mutex::new(Vec::new());
+    let (ticket, source) = manager
+        .resolve_with_providers_notifying(&request, None, 7, &|source| {
+            notifications.lock().unwrap().push(source);
+        })
+        .await
+        .unwrap();
+    ticket.check(7).unwrap();
+    assert_eq!(source.platform, id("kuwo"));
+    assert_eq!(source.track.id.as_str(), "verified");
+    assert_eq!(source.provider, "audio-test");
+    assert_eq!(source.title, "Song");
+    assert!(source.changed);
+    assert_eq!(request.track.reference, original);
+    assert_eq!(provider.searches.load(Ordering::Acquire), 1);
+    assert_eq!(provider.inner.calls.load(Ordering::Acquire), 1);
+    let resolved = provider.resolved.lock().unwrap();
+    assert_eq!(resolved.len(), 2);
+    assert_eq!(resolved[0], original);
+    assert_eq!(resolved[1], source.track);
+    assert_eq!(
+        notifications.lock().unwrap().last().unwrap().track,
+        source.track
+    );
+}
+
+#[tokio::test]
+async fn automatic_match_rejects_covers_preview_and_legacy_opt_out() {
+    for (automatic, only_covers, preview) in [
+        (false, false, false),
+        (true, true, false),
+        (true, false, true),
+    ] {
+        let manager = AdapterManager::default();
+        let mut provider = matching_audio(automatic);
+        if only_covers {
+            provider.candidates.truncate(2);
+        }
+        Arc::get_mut(&mut provider.inner).unwrap().preview = preview;
+        let provider = Arc::new(provider);
+        manager
+            .register_resource_provider(provider.clone())
+            .unwrap();
+        assert!(manager
+            .resolve_with_providers(&request(), None, 7)
+            .await
+            .is_err());
+        assert_eq!(
+            provider.searches.load(Ordering::Acquire),
+            u64::from(automatic)
+        );
+        if !preview {
+            assert_eq!(provider.resolved.lock().unwrap().len(), 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn disabling_provider_cancels_matched_resolution() {
+    let manager = Arc::new(AdapterManager::default());
+    let mut provider = matching_audio(true);
+    Arc::get_mut(&mut provider.inner).unwrap().blocked = true;
+    let provider = Arc::new(provider);
+    manager
+        .register_resource_provider(provider.clone())
+        .unwrap();
+    let task_manager = manager.clone();
+    let task = tokio::spawn(async move {
+        task_manager
+            .resolve_with_providers(&request(), None, 7)
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while provider.resolved.lock().unwrap().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    manager
+        .set_resource_provider_enabled(&id("audio-test"), false)
+        .unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(1), task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(result, Err(error) if error.code == ErrorCode::SourceUnavailable));
+    assert_eq!(provider.resolved.lock().unwrap().len(), 2);
+}
+
+fn named_audio(name: &str) -> Arc<Audio> {
+    Arc::new(Audio {
+        descriptor: ResourceProviderDescriptor {
+            id: id(name),
+            display_name: name.into(),
+            description: None,
+            contract_version: 2,
+            platforms: [id("catalog")].into(),
+            search_platforms: Default::default(),
+            automatic_match: false,
+        },
+        calls: AtomicU64::new(0),
+        busy_for: AtomicU64::new(0),
+        blocked: false,
+        wrong_platform: false,
+        preview: false,
+    })
+}
+#[test]
+fn provider_order_overrides_id_order_and_keeps_unlisted_after() {
+    let manager = AdapterManager::default();
+    for name in ["alpha", "beta", "gamma"] {
+        manager
+            .register_resource_provider(named_audio(name))
+            .unwrap();
+    }
+    let ids = |manager: &AdapterManager| {
+        manager
+            .audio_candidates(&id("catalog"))
+            .unwrap()
+            .iter()
+            .map(|e| e.adapter.descriptor().id.as_str().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&manager), ["alpha", "beta", "gamma"]);
+    manager
+        .set_resource_provider_order(vec![id("gamma"), id("missing"), id("gamma"), id("beta")])
+        .unwrap();
+    assert_eq!(ids(&manager), ["gamma", "beta", "alpha"]);
+    let listed: Vec<_> = manager
+        .resource_provider_statuses()
+        .unwrap()
+        .into_iter()
+        .map(|s| s.descriptor.id.as_str().to_owned())
+        .collect();
+    assert_eq!(listed, ["gamma", "beta", "alpha"]);
 }
